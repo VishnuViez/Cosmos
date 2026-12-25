@@ -1,0 +1,13 @@
+# Local-only port remap. The `anystream` container already publishes
+# 127.0.0.1:8080, and docker-compose.yml hardcodes SearXNG there with no
+# variable to override. `!override` replaces the ports list outright —
+# without it Compose appends, keeping the conflicting 8080 binding.
+#
+# Only the HOST port moves. Cosmos reaches SearXNG at http://searxng:8080
+# over the compose network, so nothing inside the app changes.
+#
+# Delete this file to go back to the stock mapping.
+services:
+  searxng:
+    ports: !override
+      - "127.0.0.1:8081:8080"

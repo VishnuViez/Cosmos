@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""cosmos-auth — manage login accounts: users, passwords, the admin flag.
+
+Accounts live in `data/auth.json` as username → {password_hash, is_admin,
+privileges}. Policy (reserved names, last-admin protection, session
+revocation) is delegated to core.auth.AuthManager so this tool and the web
+API can't drift apart.
+
+    cosmos-auth list
+    cosmos-auth set-password USERNAME
+    cosmos-auth create USERNAME [--admin]
+    cosmos-auth delete USERNAME
+    cosmos-auth admin USERNAME --on|--off
+
+Passwords are prompted for, never passed as flags: argv is visible in `ps`
+and lands in shell history. `--stdin` reads one line instead, for scripts.
+
+Unlike the web API, `set-password` works on admin accounts — recovering a
+locked-out admin is the reason this exists, and anyone who can write
+auth.json can already do it by hand.
+"""
+
+from __future__ import annotations
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_lib"))
+from cli import quiet_logs, emit, fail, run, REPO_ROOT as _REPO_ROOT
+quiet_logs()
+
+import argparse, getpass, json, sys
+from collections import Counter
+from pathlib import Path
+
+# core.auth drags in pyotp and bcrypt, and `cosmos help auth` spawns this
+# file through its shebang rather than the venv interpreter, so every app
+# import lives inside the command that needs it and --help stays portable.
+
+# bcrypt hashes at most 72 bytes and silently ignores the rest, so a longer
+# password would appear to be set while only its first 72 bytes mattered.
+BCRYPT_MAX_BYTES = 72
+
+_AUTH_PATH = _REPO_ROOT / "data" / "auth.json"
+
+
+def _manager() -> "AuthManager":
+    """AuthManager over _AUTH_PATH. It derives sessions.json from the same
+    directory, so pointing _AUTH_PATH elsewhere relocates both."""
+    from core.auth import AuthManager
+    return AuthManager(str(_AUTH_PATH))
+
+
+def _notice(msg: str) -> None:
+    sys.stderr.write(f"{msg}\n")
+
+
+def _restart_notice() -> None:
+    _notice("** restart Cosmos — auth.json is read once when the server starts **")
+
+
+def _backup() -> None:
+    """Copy auth.json aside before mutating it, as cosmos-preset does."""
+    if not _AUTH_PATH.exists():
+        return
+    backup = _AUTH_PATH.with_suffix(_AUTH_PATH.suffix + ".bak")
+    backup.write_bytes(_AUTH_PATH.read_bytes())
+
+
+def _validated(password: str) -> str:
+    from src.constants import PASSWORD_MIN_LENGTH
+    if len(password) < PASSWORD_MIN_LENGTH:
+        fail(f"password must be at least {PASSWORD_MIN_LENGTH} characters")
+    if len(password.encode("utf-8")) > BCRYPT_MAX_BYTES:
+        fail(f"password must be at most {BCRYPT_MAX_BYTES} UTF-8 bytes")
+    return password
+
+
+def _read_password(args) -> str:
+    if args.stdin:
+        return _validated(sys.stdin.readline().rstrip("\n"))
+    first = getpass.getpass("New password: ")
+    if first != getpass.getpass("Confirm: "):
+        fail("passwords do not match")
+    return _validated(first)
+
+
+def _existing(manager: AuthManager, username: str) -> str:
+    name = (username or "").strip().lower()
+    if name not in manager.users:
+        fail(f"no account named {name!r}")
+    return name
+
+
+def _admins(manager: AuthManager) -> list[str]:
+    return [u for u in manager.users if manager.is_admin(u)]
+
+
+def _authorizer(manager: AuthManager, target: str) -> str:
+    """An admin to act as. AuthManager's delete/set_admin take a requesting
+    user and check its admin flag; a shell has no logged-in user, so prefer
+    an admin other than the target (delete_user refuses self-deletion) and
+    fall back to the target when it is itself an admin."""
+    other = next((u for u in _admins(manager) if u != target), None)
+    if other:
+        return other
+    if manager.is_admin(target):
+        return target
+    fail("no admin account available to authorize this change")
+
+
+def cmd_list(args):
+    manager = _manager()
+    per_user = Counter(
+        (session or {}).get("username") for session in manager._sessions.values()
+    )
+    emit(
+        [
+            {
+                "username": entry["username"],
+                "admin": bool(entry["is_admin"]),
+                "sessions": per_user.get(entry["username"], 0),
+            }
+            for entry in manager.list_users()
+        ],
+        args,
+    )
+
+
+def cmd_set_password(args):
+    manager = _manager()
+    username = _existing(manager, args.username)
+    password = _read_password(args)
+    _backup()
+    # Deliberately not reset_user_password(): it refuses admin targets, which
+    # is exactly the case this command exists for.
+    from core.auth import _hash_password
+    with manager._config_lock:
+        manager._config["users"][username]["password_hash"] = _hash_password(password)
+        manager._save()
+    revoked = manager.revoke_user_sessions(username)
+    emit({"ok": True, "username": username, "sessions_revoked": revoked}, args)
+    _restart_notice()
+
+
+def cmd_create(args):
+    manager = _manager()
+    username = (args.username or "").strip().lower()
+    password = _read_password(args)
+    _backup()
+    if not manager.create_user(username, password, is_admin=args.admin):
+        fail(f"could not create {username!r} — already exists, reserved, or empty")
+    emit({"ok": True, "username": username, "admin": bool(args.admin)}, args)
+    _restart_notice()
+
+
+def cmd_delete(args):
+    manager = _manager()
+    username = _existing(manager, args.username)
+    if manager.is_admin(username) and len(_admins(manager)) <= 1:
+        fail("refusing to delete the last admin account")
+    authorizer = _authorizer(manager, username)
+    _backup()
+    if not manager.delete_user(username, authorizer):
+        fail(f"could not delete {username!r}")
+    emit({"ok": True, "deleted": username}, args)
+    _restart_notice()
+
+
+def cmd_admin(args):
+    from core.auth import SetAdminResult
+    manager = _manager()
+    username = _existing(manager, args.username)
+    authorizer = _authorizer(manager, username)
+    _backup()
+    result = manager.set_admin(username, args.on, authorizer)
+    if result is SetAdminResult.LAST_ADMIN:
+        fail("refusing to remove the last admin account")
+    if result is not SetAdminResult.OK:
+        fail(f"could not change admin flag: {result.value}")
+    emit({"ok": True, "username": username, "admin": bool(args.on)}, args)
+    _restart_notice()
+
+
+def _build_parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--pretty", action="store_true")
+    p = argparse.ArgumentParser(prog="cosmos-auth", parents=[common],
+                                description=__doc__.splitlines()[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    pl = sub.add_parser("list", parents=[common], help="show accounts (never hashes)")
+    pl.set_defaults(func=cmd_list)
+
+    ps = sub.add_parser("set-password", parents=[common], help="set an account's password")
+    ps.add_argument("username")
+    ps.add_argument("--stdin", action="store_true", help="read the password from stdin")
+    ps.set_defaults(func=cmd_set_password)
+
+    pc = sub.add_parser("create", parents=[common], help="create an account")
+    pc.add_argument("username")
+    pc.add_argument("--admin", action="store_true")
+    pc.add_argument("--stdin", action="store_true", help="read the password from stdin")
+    pc.set_defaults(func=cmd_create)
+
+    pd = sub.add_parser("delete", parents=[common], help="delete an account")
+    pd.add_argument("username")
+    pd.set_defaults(func=cmd_delete)
+
+    pa = sub.add_parser("admin", parents=[common], help="grant or revoke admin")
+    pa.add_argument("username")
+    flag = pa.add_mutually_exclusive_group(required=True)
+    flag.add_argument("--on", dest="on", action="store_true")
+    flag.add_argument("--off", dest="on", action="store_false")
+    pa.set_defaults(func=cmd_admin)
+
+    return p
+
+
+if __name__ == "__main__":
+    sys.exit(run(_build_parser()))

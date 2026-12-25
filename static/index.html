@@ -2473,6 +2473,42 @@
             <div class="admin-toggle-sub" style="margin-bottom:8px">Enable or disable tools available to the AI agent.</div>
             <div id="adm-builtin-tools-list" class="admin-user-list"></div>
           </div>
+          <div class="admin-card">
+            <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>MCP Servers</h2>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">External tool servers. Built-in servers connect at startup and are managed in code, so they do not appear here.</div>
+            <div id="adm-mcpList" class="admin-user-list"><div class="admin-empty">Loading...</div></div>
+            <div class="admin-model-form" style="margin-top:10px;">
+              <div class="admin-model-form-row">
+                <select id="adm-mcpPreset" style="flex:1 1 180px;">
+                  <option value="">Add from preset...</option>
+                </select>
+                <select id="adm-mcpTransport" title="stdio spawns a local process; SSE connects to a running server">
+                  <option value="stdio" selected>stdio</option>
+                  <option value="sse">SSE</option>
+                </select>
+              </div>
+              <div class="admin-model-form-row">
+                <input id="adm-mcpName" type="text" placeholder="Name, e.g. github">
+              </div>
+              <div class="admin-model-form-row">
+                <input id="adm-mcpCommand" type="text" placeholder="Command, e.g. npx">
+                <input id="adm-mcpArgs" type="text" placeholder="Args as JSON, e.g. [&quot;-y&quot;, &quot;pkg&quot;]">
+              </div>
+              <div class="admin-model-form-row" id="adm-mcpSseRow" style="display:none;">
+                <input id="adm-mcpUrl" type="text" placeholder="SSE URL, e.g. http://localhost:3000/sse">
+              </div>
+              <div class="admin-model-form-row" id="adm-mcpEnvRow">
+                <input id="adm-mcpEnv" type="text" placeholder="Env as JSON, e.g. {&quot;API_KEY&quot;: &quot;...&quot;}">
+              </div>
+              <!-- Preset-supplied env fields land here; adm-mcpEnvRow is hidden while they exist. -->
+              <div id="adm-mcpEnvFields" style="display:flex;flex-direction:column;gap:6px;"></div>
+              <div id="adm-mcpHelp" style="display:none;white-space:pre-wrap;font-size:10.5px;line-height:1.5;opacity:0.6;border:1px solid var(--border);border-radius:6px;padding:8px;background:color-mix(in srgb, var(--fg) 3%, transparent);"></div>
+            </div>
+            <div class="settings-row" style="margin-top:6px;">
+              <button class="admin-btn-add" id="adm-mcpAddBtn">Add Server</button>
+              <span id="adm-mcpMsg" style="font-size:11px"></span>
+            </div>
+          </div>
         </div>
 
         <!-- ═══ SYSTEM TAB ═══ -->
